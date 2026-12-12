@@ -1,0 +1,135 @@
+name: Godot 3DS - compilar tpz y editor
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Fork de Godot 4.7.2 para 3DS, fijado a un commit concreto
+  FORK_REPO: laineymbv/3ds-godot-4
+  FORK_REF: 90ea0d138f7a442740c4ac78b9e197a683e17cc6
+
+jobs:
+  plantillas:
+    name: Plantillas 3DS (.tpz)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FORK_REPO }}
+          ref: ${{ env.FORK_REF }}
+          persist-credentials: false
+
+      - name: Compilar release y debug
+        run: |
+          sh platform/3ds/build.sh target=template_release
+          sh platform/3ds/build.sh target=template_debug
+
+      - name: Empaquetar el .tpz
+        run: |
+          sh platform/3ds/install_templates.sh "$PWD/out"
+          dir=$(echo out/*)
+          version=$(basename "$dir")
+          for f in 3ds_release.3dsx 3ds_release.elf 3ds_debug.3dsx 3ds_debug.elf; do
+            test -f "$dir/$f" || { echo "Falta $f"; exit 1; }
+          done
+          mkdir -p tpz/templates dist
+          cp "$dir"/* tpz/templates/
+          echo "$version" > tpz/templates/version.txt
+          (cd tpz && zip -r "../dist/godot-3ds-$version.tpz" templates)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tpz
+          path: dist/*.tpz
+
+  editor-android:
+    name: Editor para Android (APK)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FORK_REPO }}
+          ref: ${{ env.FORK_REF }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Compilar
+        run: |
+          pip install scons
+          python misc/scripts/install_swappy_android.py
+          scons platform=android target=editor arch=arm64 production=yes lto=none swappy=yes module_text_server_fb_enabled=yes
+          cd platform/android/java
+          ./gradlew generateGodotEditor
+
+      - name: Recoger APK
+        run: |
+          mkdir dist
+          find bin/android_editor_builds -name '*.apk' ! -name '*horizonos*' ! -name '*picoos*' -exec cp {} dist/ \;
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: editor-android
+          path: dist/*.apk
+
+  editor-windows:
+    name: Editor para Windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FORK_REPO }}
+          ref: ${{ env.FORK_REF }}
+          persist-credentials: false
+
+      - name: Compilar
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+          pip install scons
+          scons platform=windows target=editor arch=x86_64 d3d12=no accesskit=no -j"$(nproc)"
+
+      - name: Comprimir
+        run: |
+          mkdir dist
+          cd bin
+          zip ../dist/godot-3ds-editor-windows.zip godot.windows.editor.x86_64*.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: editor-windows
+          path: dist/*.zip
+
+  publicar:
+    name: Publicar en Releases
+    needs: [plantillas, editor-android, editor-windows]
+    # Publica lo que haya salido bien, siempre que exista el .tpz
+    if: ${{ !cancelled() && needs.plantillas.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Crear o actualizar la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view godot-3ds >/dev/null 2>&1 || gh release create godot-3ds --title "Godot 3DS" --notes "Plantillas y editor para 3DS"
+          gh release upload godot-3ds dist/* --clobber
