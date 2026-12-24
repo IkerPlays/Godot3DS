@@ -20,10 +20,8 @@ permissions:
   contents: read
 
 env:
-  FORK_REPO: laineymbv/3ds-godot-4
-  FORK_REF: 90ea0d138f7a442740c4ac78b9e197a683e17cc6
-  CTR_REF: d52c2b0e788c2d085763d7c5dcc4b2edd9ffb7d8
-  BANNERTOOL_REF: 734d33be79fd3f8c29c6296158f06ac7c5ca9dcb
+  # Plantillas, makerom y bannertool salen de las releases de GodotGit (ya vienen compilados dentro del .tpz).
+  GODOTGIT_REPO: IkerPlays/GodotGit
 
 jobs:
   empaquetar:
@@ -34,40 +32,21 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/checkout@v4
+      - name: GodotGit (scripts de 3DS)
+        uses: actions/checkout@v4
         with:
-          repository: ${{ env.FORK_REPO }}
-          ref: ${{ env.FORK_REF }}
-          path: godot3ds
+          repository: ${{ env.GODOTGIT_REPO }}
+          path: godotgit
+          sparse-checkout: platform/3ds
           persist-credentials: false
 
-      - uses: actions/checkout@v4
-        with:
-          repository: 3DSGuy/Project_CTR
-          ref: ${{ env.CTR_REF }}
-          path: ctr
-          persist-credentials: false
-
-      - uses: actions/checkout@v4
-        with:
-          repository: carstene1ns/3ds-bannertool
-          ref: ${{ env.BANNERTOOL_REF }}
-          path: bannertool
-          persist-credentials: false
-
-      - name: Descargar las plantillas de la release
+      - name: Descargar las plantillas de la ultima release de GodotGit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download godot-3ds --pattern '*.tpz' --dir plantillas
+          gh release download --repo "$GODOTGIT_REPO" --pattern 'GodotGit-3ds-templates.tpz' --dir plantillas
           unzip -q plantillas/*.tpz -d plantillas
-
-      - name: Compilar makerom y bannertool
-        run: |
-          make -C ctr/makerom deps -j"$(nproc)"
-          make -C ctr/makerom -j"$(nproc)"
-          cmake -S bannertool -B bannertool/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build bannertool/build -j"$(nproc)"
+          chmod +x plantillas/templates/tools/linux-x86_64/*
 
       - name: Crear .3dsx y .cia
         env:
@@ -76,12 +55,12 @@ jobs:
           AUTOR: ${{ inputs.autor }}
         run: |
           test -f "$PCK" || { echo "No encuentro $PCK en el repo"; exit 1; }
-          docker build -t godot3ds-build godot3ds/platform/3ds/docker
-          export MAKEROM="$PWD/ctr/makerom/bin/makerom"
-          export BANNERTOOL="$(find "$PWD/bannertool/build" -type f -executable -name 'bannertool*' | head -1)"
+          docker build -t godot3ds-build godotgit/platform/3ds/docker
+          export MAKEROM="$PWD/plantillas/templates/tools/linux-x86_64/makerom"
+          export BANNERTOOL="$PWD/plantillas/templates/tools/linux-x86_64/bannertool"
           mkdir salida
           for ext in 3dsx cia; do
-            sh godot3ds/platform/3ds/make_game.sh \
+            sh godotgit/platform/3ds/make_game.sh \
               --elf "$PWD/plantillas/templates/3ds_release.elf" \
               --title "$TITULO" --author "$AUTOR" \
               "$PCK" "salida/juego.$ext"
